@@ -1,23 +1,29 @@
-### Get all movies
+### db health
+GET http://localhost:3000/health/database
+
+### GET all movies
 GET http://localhost:3000/movies
 
-### Get one movie
+### GET one movie
 GET http://localhost:3000/movies/1
 
-### Get a missing movie
+### GET missing movie
 GET http://localhost:3000/movies/999
 
-### Create a valid movie
+### GET invalid id (400)
+GET http://localhost:3000/movies/abc
+
+### POST valid movie (201)
 POST http://localhost:3000/movies
 Content-Type: application/json
 
 {
   "title": "Arrival",
-  "year": 2016,
-  "genre": "Sci-Fi"
+  "director": "Denis Villeneuve",
+  "year": 2016
 }
 
-### Create an invalid movie
+### POST invalid movie (400)
 POST http://localhost:3000/movies
 Content-Type: application/json
 
@@ -26,43 +32,43 @@ Content-Type: application/json
   "year": "not a number"
 }
 
-### Replace a movie
+### PUT complete replacement (200)
 PUT http://localhost:3000/movies/1
 Content-Type: application/json
 
 {
-  "title": "The Matrix",
-  "year": 1999,
-  "genre": "Sci-Fi"
+  "title": "Inception",
+  "director": "Christopher Nolan",
+  "year": 2010
 }
 
-### Invalid incomplete PUT
+### PUT incomplete body (400)
 PUT http://localhost:3000/movies/1
 Content-Type: application/json
 
 {
-  "title": "The Matrix"
+  "title": "Inception"
 }
 
-### Partially update a movie
+### PATCH one field (200)
 PATCH http://localhost:3000/movies/1
 Content-Type: application/json
 
 {
-  "year": 2000
+  "year": 2012
 }
 
-### Filter and sort movies
-GET http://localhost:3000/movies?genre=Sci-Fi&minYear=2000&sort=year
+### PATCH empty body (400)
+PATCH http://localhost:3000/movies/1
+Content-Type: application/json
 
-### Invalid query parameter
-GET http://localhost:3000/movies?minYear=invalid
+{}
 
-### Delete a movie
+### filter and sort movies (200)
+GET http://localhost:3000/movies?director=Nolan&sortBy=year
+
+### DELETE movie first time (204)
 DELETE http://localhost:3000/movies/1
 
-### Delete the same movie again
+### DELETE same movie second time (404)
 DELETE http://localhost:3000/movies/1
-
-### Unknown route
-GET http://localhost:3000/does-not-exist

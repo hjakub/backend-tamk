@@ -1,31 +1,27 @@
+require("dotenv").config({ path: ".env.local" });
+require("dotenv").config();
+
 const express = require("express");
 const morgan = require("morgan");
+const pool = require("./db");
+
 const app = express();
 
 app.use(express.json());
 app.use(morgan("dev"));
 
-// starting data
-let movies = [
-  {
-    id: 1,
-    title: "Inception",
-    director: "Christopher Nolan",
-    year: 2010,
-  },
-  {
-    id: 2,
-    title: "The Matrix",
-    director: "The Wachowskis",
-    year: 1999,
-  },
-  {
-    id: 3,
-    title: "Parasite",
-    director: "Bong Joon-ho",
-    year: 2019,
-  },
-];
+// health check
+app.get("/health/database", async (req, res, next) => {
+  try {
+    const result = await pool.query("SELECT NOW() AS database_time");
+    res.json({
+      status: "ok",
+      databaseTime: result.rows[0].database_time,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // validation function
 function validateMovie(body, partial = false) {
@@ -35,7 +31,6 @@ function validateMovie(body, partial = false) {
   if (!partial && body.title === undefined) {
     errors.push("title is required");
   }
-
   if (
     body.title !== undefined &&
     (typeof body.title !== "string" || body.title.trim().length === 0)
@@ -43,10 +38,19 @@ function validateMovie(body, partial = false) {
     errors.push("title must be a non-empty string");
   }
 
+  if (!partial && body.director === undefined) {
+    errors.push("director is required");
+  }
+  if (
+    body.director !== undefined &&
+    (typeof body.director !== "string" || body.director.trim().length === 0)
+  ) {
+    errors.push("director must be a non-empty string");
+  }
+
   if (!partial && body.year === undefined) {
     errors.push("year is required");
   }
-
   if (
     body.year !== undefined &&
     (!Number.isInteger(body.year) ||
@@ -56,199 +60,339 @@ function validateMovie(body, partial = false) {
     errors.push("year must be a valid integer");
   }
 
-  if (!partial && body.genre === undefined) {
-    errors.push("genre is required");
-  }
-
-  if (
-    body.genre !== undefined &&
-    (typeof body.genre !== "string" || body.genre.trim().length === 0)
-  ) {
-    errors.push("genre must be a non-empty string");
-  }
-
   return errors;
 }
 
+// validates, converts id parameter to safe positive int
+function parsePositiveIntId(rawId) {
+  if (!/^\d+$/.test(rawId)) return null;
+  const parsed = Number(rawId);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 // GET /movies
-app.get("/movies", (req, res) => {
-  let result = [...movies];
-  const { genre, minYear, sort } = req.query;
+app.get("/movies", async (req, res, next) => {
+  try {
+    const { director, year, sortBy } = req.query;
+    const conditions = [];
+    const values = [];
 
-  // filter by genre
-  if (genre) {
-    result = result.filter(
-      (m) => m.genre && m.genre.toLowerCase() === genre.toLowerCase(),
-    );
-  }
-
-  // filter by minyear
-  if (minYear !== undefined) {
-    const parsedMinYear = parseInt(minYear, 10);
-    if (isNaN(parsedMinYear)) {
-      return res.status(400).json({
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "minyear must be a valid number",
-        },
-      });
+    if (director !== undefined && String(director).trim() !== "") {
+      values.push(`%${String(director).trim()}%`);
+      conditions.push(`director ILIKE $${values.length}`);
     }
-    result = result.filter((m) => m.year >= parsedMinYear);
-  }
 
-  // sorting
-  if (sort) {
-    if (sort === "year") {
-      result.sort((a, b) => a.year - b.year);
-    } else if (sort === "title") {
-      result.sort((a, b) => a.title.localeCompare(b.title));
-    } else {
-      return res.status(400).json({
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "unsupported parameter for sort",
-        },
-      });
+    if (year !== undefined) {
+      const parsedYear = Number(year);
+      if (!Number.isInteger(parsedYear)) {
+        return res.status(400).json({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "year must be a valid integer",
+          },
+        });
+      }
+      values.push(parsedYear);
+      conditions.push(`release_year = $${values.length}`);
     }
-  }
 
-  res.json(result);
+    const sortAllowList = {
+      id: "id",
+      year: "release_year",
+      title: "title",
+    };
+
+    let orderByClause = "id";
+    if (sortBy !== undefined) {
+      if (!Object.prototype.hasOwnProperty.call(sortAllowList, sortBy)) {
+        return res.status(400).json({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "unsupported parameter for sortBy",
+          },
+        });
+      }
+      orderByClause = sortAllowList[sortBy];
+    }
+
+    let queryText = `
+      SELECT
+        id,
+        title,
+        director,
+        release_year AS year
+      FROM movies
+    `;
+
+    if (conditions.length > 0) {
+      queryText += ` WHERE ${conditions.join(" AND ")}`;
+    }
+
+    queryText += ` ORDER BY ${orderByClause}`;
+
+    const result = await pool.query(queryText, values);
+    res.json(result.rows);
+  } catch (error) {
+    next(error);
+  }
 });
 
 // GET /movies/:id
-app.get("/movies/:id", (req, res) => {
-  const movieId = parseInt(req.params.id);
-  const movie = movies.find((m) => m.id === movieId);
-  if (!movie) {
-    return res.status(404).json({
-      error: {
-        code: "MOVIE_NOT_FOUND",
-        message: "movie not found",
-      },
-    });
+app.get("/movies/:id", async (req, res, next) => {
+  try {
+    const movieId = parsePositiveIntId(req.params.id);
+    if (!movieId) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "id must be a valid positive integer",
+        },
+      });
+    }
+
+    const result = await pool.query(
+      `
+        SELECT
+          id,
+          title,
+          director,
+          release_year AS year
+        FROM movies
+        WHERE id = $1
+      `,
+      [movieId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: {
+          code: "MOVIE_NOT_FOUND",
+          message: "movie not found",
+        },
+      });
+    }
+
+    res.json(result.rows[0]);
+  } catch (error) {
+    next(error);
   }
-  res.json(movie);
 });
 
 // POST /movies
-app.post("/movies", (req, res) => {
-  // required data check
-  const errors = validateMovie(req.body, false);
-  if (errors.length > 0) {
-    return res.status(400).json({
-      error: {
-        code: "VALIDATION_ERROR",
-        message: "movie data is invalid",
-        details: errors,
-      },
-    });
+app.post("/movies", async (req, res, next) => {
+  try {
+    const errors = validateMovie(req.body, false);
+    if (errors.length > 0) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "movie data is invalid",
+          details: errors,
+        },
+      });
+    }
+
+    const { title, director, year } = req.body;
+    const result = await pool.query(
+      `
+        INSERT INTO movies (
+          title,
+          director,
+          release_year
+        )
+        VALUES ($1, $2, $3)
+        RETURNING
+          id,
+          title,
+          director,
+          release_year AS year
+      `,
+      [title.trim(), director.trim(), year]
+    );
+
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    next(error);
   }
-
-  const { title, director, year, genre } = req.body;
-  const newId = movies.length > 0 ? movies[movies.length - 1].id + 1 : 1;
-  const newMovie = {
-    id: newId,
-    title,
-    director: director || "unknown",
-    year,
-    genre,
-  };
-
-  movies.push(newMovie);
-  res.status(201).json(newMovie);
 });
 
 // PUT /movies/:id
-app.put("/movies/:id", (req, res) => {
-  const movieId = parseInt(req.params.id);
-  const movieIndex = movies.findIndex((m) => m.id === movieId);
+app.put("/movies/:id", async (req, res, next) => {
+  try {
+    const movieId = parsePositiveIntId(req.params.id);
+    if (!movieId) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "id must be a valid positive integer",
+        },
+      });
+    }
 
-  if (movieIndex === -1) {
-    return res.status(404).json({
-      error: {
-        code: "MOVIE_NOT_FOUND",
-        message: "movie not found",
-      },
-    });
+    const errors = validateMovie(req.body, false);
+    if (errors.length > 0) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "movie data is invalid",
+          details: errors,
+        },
+      });
+    }
+
+    const { title, director, year } = req.body;
+    const result = await pool.query(
+      `
+        UPDATE movies
+        SET
+          title = $1,
+          director = $2,
+          release_year = $3
+        WHERE id = $4
+        RETURNING
+          id,
+          title,
+          director,
+          release_year AS year
+      `,
+      [title.trim(), director.trim(), year, movieId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: {
+          code: "MOVIE_NOT_FOUND",
+          message: "movie not found",
+        },
+      });
+    }
+
+    res.json(result.rows[0]);
+  } catch (error) {
+    next(error);
   }
-
-  const { title, year, genre, director } = req.body;
-
-  // requires data check
-  const errors = validateMovie(req.body, false);
-  if (errors.length > 0) {
-    return res.status(400).json({
-      error: {
-        code: "VALIDATION_ERROR",
-        message: "movie data is invalid",
-        details: errors,
-      },
-    });
-  }
-
-  movies[movieIndex] = {
-    id: movieId,
-    title,
-    director: director || movies[movieIndex].director,
-    year,
-    genre,
-  };
-
-  res.json(movies[movieIndex]);
 });
 
 // PATCH /movies/:id
-app.patch("/movies/:id", (req, res) => {
-  const movieId = parseInt(req.params.id);
-  const movie = movies.find((m) => m.id === movieId);
+app.patch("/movies/:id", async (req, res, next) => {
+  try {
+    const movieId = parsePositiveIntId(req.params.id);
+    if (!movieId) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "id must be a valid positive integer",
+        },
+      });
+    }
 
-  if (!movie) {
-    return res.status(404).json({
-      error: {
-        code: "MOVIE_NOT_FOUND",
-        message: "movie not found",
-      },
-    });
+    const errors = validateMovie(req.body, true);
+    if (errors.length > 0) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "movie data is invalid",
+          details: errors,
+        },
+      });
+    }
+
+    const allowedFields = {
+      title: "title",
+      director: "director",
+      year: "release_year",
+    };
+
+    const setClauses = [];
+    const values = [];
+
+    for (const [bodyKey, dbColumn] of Object.entries(allowedFields)) {
+      if (req.body[bodyKey] !== undefined) {
+        const val =
+          typeof req.body[bodyKey] === "string"
+            ? req.body[bodyKey].trim()
+            : req.body[bodyKey];
+        values.push(val);
+        setClauses.push(`${dbColumn} = $${values.length}`);
+      }
+    }
+
+    if (setClauses.length === 0) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "at least one valid field must be provided for update",
+        },
+      });
+    }
+
+    values.push(movieId);
+    const idPlaceholder = `$${values.length}`;
+
+    const result = await pool.query(
+      `
+        UPDATE movies
+        SET ${setClauses.join(", ")}
+        WHERE id = ${idPlaceholder}
+        RETURNING
+          id,
+          title,
+          director,
+          release_year AS year
+      `,
+      values
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: {
+          code: "MOVIE_NOT_FOUND",
+          message: "movie not found",
+        },
+      });
+    }
+
+    res.json(result.rows[0]);
+  } catch (error) {
+    next(error);
   }
-
-  const errors = validateMovie(req.body, true);
-  if (errors.length > 0) {
-    return res.status(400).json({
-      error: {
-        code: "VALIDATION_ERROR",
-        message: "movie data is invalid",
-        details: errors,
-      },
-    });
-  }
-
-  const { title, director, year, genre } = req.body;
-
-  // update only properties included in request body
-  if (title !== undefined) movie.title = title;
-  if (director !== undefined) movie.director = director;
-  if (year !== undefined) movie.year = year;
-  if (genre !== undefined) movie.genre = genre;
-
-  res.json(movie);
 });
 
 // DELETE /movies/:id
-app.delete("/movies/:id", (req, res) => {
-  const movieId = parseInt(req.params.id);
-  const movieIndex = movies.findIndex((m) => m.id === movieId);
+app.delete("/movies/:id", async (req, res, next) => {
+  try {
+    const movieId = parsePositiveIntId(req.params.id);
+    if (!movieId) {
+      return res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "id must be a valid positive integer",
+        },
+      });
+    }
 
-  if (movieIndex === -1) {
-    return res.status(404).json({
-      error: {
-        code: "MOVIE_NOT_FOUND",
-        message: "movie not found",
-      },
-    });
+    const result = await pool.query(
+      `
+        DELETE FROM movies
+        WHERE id = $1
+        RETURNING id
+      `,
+      [movieId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: {
+          code: "MOVIE_NOT_FOUND",
+          message: "movie not found",
+        },
+      });
+    }
+
+    res.status(204).send();
+  } catch (error) {
+    next(error);
   }
-
-  movies.splice(movieIndex, 1);
-  res.status(204).send();
 });
 
 // unknown route middleware
