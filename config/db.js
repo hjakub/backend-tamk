@@ -1,8 +1,15 @@
-const { Pool } = require("pg");
+import dotenv from "dotenv";
+import pg from "pg";
+
+dotenv.config({ path: ".env.local" });
+dotenv.config();
+
+const { Pool } = pg;
 
 const isNeonOrSsl =
   Boolean(process.env.DATABASE_URL) ||
-  (process.env.PGHOST && !["localhost", "127.0.0.1"].includes(process.env.PGHOST));
+  (process.env.PGHOST &&
+    !["localhost", "127.0.0.1"].includes(process.env.PGHOST));
 
 const pool = process.env.DATABASE_URL
   ? new Pool({
@@ -18,4 +25,4 @@ const pool = process.env.DATABASE_URL
       ssl: isNeonOrSsl ? { rejectUnauthorized: false } : false,
     });
 
-module.exports = pool;
+export default pool;
