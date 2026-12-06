@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import express from "express";
 import morgan from "morgan";
 import pool from "./config/db.js";
+import authRouter from "./routes/auth.js";
 import movieRouter from "./routes/movies.js";
 import { notFoundHandler } from "./middleware/notFoundHandler.js";
 import { errorHandler } from "./middleware/errorHandler.js";
@@ -27,6 +28,7 @@ app.get("/health/database", async (req, res, next) => {
   }
 });
 
+app.use("/auth", authRouter);
 app.use("/movies", movieRouter);
 
 app.use(notFoundHandler);

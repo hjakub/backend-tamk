@@ -72,3 +72,12 @@ DELETE http://localhost:3000/movies/1
 
 ### DELETE same movie second time (404)
 DELETE http://localhost:3000/movies/1
+
+### POST user
+POST http://localhost:3000/auth/register
+Content-Type: application/json
+
+{
+  "email": "testuser@example.com",
+  "password": "password123"
+}
